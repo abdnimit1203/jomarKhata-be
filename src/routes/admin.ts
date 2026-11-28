@@ -84,12 +84,13 @@ export function registerAdminRoutes(
     const now = new Date();
     const soon = new Date(Date.now() + 7 * DAY);
     const [total, trial, paid, expired, blocked, endingSoon] = await Promise.all([
-      User.countDocuments({}),
-      User.countDocuments({ 'subscription.status': 'trial', 'subscription.expiresAt': { $gte: now } }),
-      User.countDocuments({ 'subscription.status': 'active', 'subscription.expiresAt': { $gte: now } }),
-      User.countDocuments({ 'subscription.expiresAt': { $lt: now } }),
+      // counts leave blocked accounts out (they have their own number)
+      User.countDocuments({ status: { $ne: 'blocked' } }),
+      User.countDocuments({ status: { $ne: 'blocked' }, 'subscription.status': 'trial', 'subscription.expiresAt': { $gte: now } }),
+      User.countDocuments({ status: { $ne: 'blocked' }, 'subscription.status': 'active', 'subscription.expiresAt': { $gte: now } }),
+      User.countDocuments({ status: { $ne: 'blocked' }, 'subscription.expiresAt': { $lt: now } }),
       User.countDocuments({ status: 'blocked' }),
-      User.find({ 'subscription.expiresAt': { $gte: now, $lte: soon } }).sort({ 'subscription.expiresAt': 1 }).limit(50),
+      User.find({ status: { $ne: 'blocked' }, 'subscription.expiresAt': { $gte: now, $lte: soon } }).sort({ 'subscription.expiresAt': 1 }).limit(50),
     ]);
     // charts: new users per day (30 days) and money per month (6 months, from the subscription log,
     // so approved requests AND manual extensions with an amount both count)
@@ -139,7 +140,9 @@ export function registerAdminRoutes(
     if (filter === 'trial') Object.assign(where, { 'subscription.status': 'trial', 'subscription.expiresAt': { $gte: now } });
     if (filter === 'paid') Object.assign(where, { 'subscription.status': 'active', 'subscription.expiresAt': { $gte: now } });
     if (filter === 'expired') Object.assign(where, { 'subscription.expiresAt': { $lt: now } });
+    // blocked accounts live only in their own tab (owner: keep them aside, out of the main lists)
     if (filter === 'blocked') Object.assign(where, { status: 'blocked' });
+    else Object.assign(where, { status: { $ne: 'blocked' } });
     const [total, users] = await Promise.all([
       User.countDocuments(where),
       User.find(where).sort({ createdAt: -1 }).skip((page - 1) * PAGE).limit(PAGE),
