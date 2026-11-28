@@ -16,8 +16,8 @@ let mongo: MongoMemoryServer;
 const sent: string[] = [];
 const verifyToken: VerifyToken = async (t) => {
   if (t === 'bad') throw new Error('invalid');
-  const [uid, email, provider] = t.split('|');
-  return { uid, email: email || undefined, email_verified: true, firebase: { sign_in_provider: provider || 'password' } };
+  const [uid, email, provider, verified] = t.split('|');
+  return { uid, email: email || undefined, email_verified: verified !== 'unverified', firebase: { sign_in_provider: provider || 'password' } };
 };
 const config = loadConfig({
   NODE_ENV: 'test',
@@ -344,6 +344,16 @@ describe('plans and tutorial videos from settings', () => {
     const plans = [{ key: '1m', label: '১ মাস', days: 30, price: 199, listPrice: 250, badge: 'লঞ্চ অফার' }];
     expect((await request(app).put('/admin/settings').set(admin).send({ plans })).status).toBe(200);
     expect((await request(app).get('/config')).body.plans[0]).toMatchObject({ listPrice: 250, badge: 'লঞ্চ অফার' });
+  });
+});
+
+describe('super admin needs a verified email', () => {
+  it('an unverified sign-up with the owner address stays a normal user and cannot open admin', async () => {
+    await User.deleteMany({ email: 'owner@example.com' });
+    const r = await login('fake|owner@example.com|password|unverified');
+    expect(r.body.user.role).toBe('user');
+    expect((await request(app).get('/admin/stats').set('authorization', 'Bearer fake|owner@example.com|password|unverified')).status).toBe(403);
+    await User.deleteMany({ email: 'owner@example.com' });
   });
 });
 

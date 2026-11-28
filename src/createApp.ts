@@ -127,8 +127,14 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
   };
 
   /** Token + an existing, non-blocked account. */
+  const adminUserCache = new Map<string, { user: UserDoc; at: number }>();
   const requireUser = async (req: AuthedRequest, res: Response, next: NextFunction) => {
-    const user = (await User.findOne({ firebaseUid: req.token!.uid })) as UserDoc | null;
+    const uid = req.token!.uid;
+    const useCache = req.path.startsWith('/admin');
+    const hit = useCache ? adminUserCache.get(uid) : undefined;
+    const user = hit && Date.now() - hit.at < 30_000 ? hit.user : ((await User.findOne({ firebaseUid: uid })) as UserDoc | null);
+    if (useCache && user && !hit) adminUserCache.set(uid, { user, at: Date.now() });
+    if (hit && Date.now() - hit.at >= 30_000) adminUserCache.delete(uid);
     if (!user) return res.status(404).json({ error: 'no_account', message: 'অ্যাকাউন্ট পাওয়া যায়নি। আবার লগইন করুন।' });
     if (user.status === 'blocked') return res.status(403).json({ error: 'blocked', message: 'এই অ্যাকাউন্ট বন্ধ আছে। সাহায্যের জন্য যোগাযোগ করুন।' });
     req.user = user;
@@ -150,7 +156,7 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
   };
 
   const requireSuperAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
-    if (req.user!.role !== 'super_admin') return res.status(403).json({ error: 'forbidden' });
+    if (req.user!.role !== 'super_admin' || !req.token!.email_verified) return res.status(403).json({ error: 'forbidden' });
     next();
   };
 
@@ -205,7 +211,7 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
           displayName: t.name ?? '',
           signInProvider: t.firebase?.sign_in_provider ?? '',
           phone: t.phone_number ?? '',
-          role: superAdmins.has(email) ? 'super_admin' : 'user',
+          role: superAdmins.has(email) && t.email_verified ? 'super_admin' : 'user',
           referredBy,
           subscription: { status: 'trial', plan: 'trial', expiresAt: new Date(Date.now() + s.trialDays * 86_400_000) },
         }),
@@ -231,7 +237,7 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
       user.lastSeenAt = new Date();
       if (t.firebase?.sign_in_provider) user.signInProvider = t.firebase.sign_in_provider;
       if (t.email_verified) user.emailVerified = true;
-      if (superAdmins.has(user.email) && user.role !== 'super_admin') user.role = 'super_admin';
+      if (superAdmins.has(user.email) && t.email_verified && user.role !== 'super_admin') user.role = 'super_admin';
       await (user as unknown as { save(): Promise<unknown> }).save();
     }
 
