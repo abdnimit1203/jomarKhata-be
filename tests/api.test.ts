@@ -243,11 +243,14 @@ describe('payments: request → approve / reject', () => {
     const auth = { authorization: 'Bearer p1|pay@example.com' };
     const cfg = await request(app).get('/config');
     expect(cfg.body.plans.map((p: { key: string }) => p.key)).toEqual(['1m', '6m', '12m']);
-    const r = await request(app).post('/me/payments').set(auth).send({ plan: '6m', method: 'bkash', trxId: 'trx9abc', amount: 1 });
+    const r = await request(app).post('/me/payments').set(auth).send({ plan: '6m', method: 'bkash', trxId: 'trx9abc123', amount: 1 });
     expect(r.status).toBe(201);
-    expect(r.body.request).toMatchObject({ amount: 999, days: 180, trxId: 'TRX9ABC', status: 'pending' }); // client "amount" ignored
-    expect(sent.some((t) => t.includes('NEW PAYMENT REQUEST') && t.includes('TRX9ABC') && t.includes('pay@example.com'))).toBe(true);
-    expect((await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'bkash', trxId: 'TRX9ABC' })).status).toBe(409);
+    expect(r.body.request).toMatchObject({ amount: 999, days: 180, trxId: 'TRX9ABC123', status: 'pending' }); // client "amount" ignored
+    expect(sent.some((t) => t.includes('NEW PAYMENT REQUEST') && t.includes('TRX9ABC123') && t.includes('pay@example.com'))).toBe(true);
+    expect((await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'bkash', trxId: 'TRX9ABC123' })).status).toBe(409);
+    // TrxID format: bKash must be 10 letters/digits
+    expect((await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'bkash', trxId: 'ABC12' })).status).toBe(400);
+    expect((await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'bkash', trxId: 'ABC-12345#' })).status).toBe(400);
 
     const list = await request(app).get('/admin/payments').set(admin);
     expect(list.body.pending).toBe(1);
@@ -274,7 +277,7 @@ describe('payments: request → approve / reject', () => {
     await login('own|owner@example.com');
     await login('p2|pay2@example.com');
     const auth = { authorization: 'Bearer p2|pay2@example.com' };
-    const r = await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'nagad', trxId: 'NG12345' });
+    const r = await request(app).post('/me/payments').set(auth).send({ plan: '1m', method: 'nagad', trxId: 'NG123456' });
     expect((await request(app).get('/admin/payments').set(auth)).status).toBe(403);
     expect((await request(app).post(`/admin/payments/${r.body.request._id}/reject`).set(admin).send({})).status).toBe(400);
     const rej = await request(app).post(`/admin/payments/${r.body.request._id}/reject`).set(admin).send({ reason: 'TrxID মেলেনি' });

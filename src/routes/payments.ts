@@ -29,13 +29,27 @@ const METHOD_EN: Record<string, string> = {
   bank: "Bank",
 };
 
-const requestInput = z.object({
-  plan: z.string().trim().min(1).max(20),
-  method: z.enum(["bkash", "nagad", "bank"]),
-  trxId: z.string().trim().min(4, "TrxID ঠিকভাবে লিখুন").max(40),
-  payerNumber: z.string().trim().max(20).default(""),
-  note: z.string().trim().max(200).default(""),
-});
+// TrxID format (owner 29/11): bKash exactly 10, Nagad 8–10, bank 6–30; English letters + digits.
+// Format only; the owner still checks the money arrived before approving. Same rule: FE lib/trxId.ts.
+const TRX_LEN = { bkash: [10, 10], nagad: [8, 10], bank: [6, 30] } as const;
+const requestInput = z
+  .object({
+    plan: z.string().trim().min(1).max(20),
+    method: z.enum(["bkash", "nagad", "bank"]),
+    trxId: z
+      .string()
+      .max(60)
+      .transform((v) => v.replace(/[\s-]/g, "").toUpperCase()),
+    payerNumber: z.string().trim().max(20).default(""),
+    note: z.string().trim().max(200).default(""),
+  })
+  .refine(
+    (d) => {
+      const [min, max] = TRX_LEN[d.method];
+      return /^[A-Z0-9]+$/.test(d.trxId) && d.trxId.length >= min && d.trxId.length <= max;
+    },
+    { message: "TrxID ঠিকভাবে লিখুন (বিকাশ ১০, নগদ ৮–১০ অক্ষর; শুধু ইংরেজি অক্ষর ও সংখ্যা)", path: ["trxId"] },
+  );
 
 type Req = {
   user: UserDoc;
