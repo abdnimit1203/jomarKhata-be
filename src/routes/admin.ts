@@ -180,7 +180,8 @@ export function registerAdminRoutes(
       const after = await extendSubscription(u, a.days, a.plan, adminEmail, pay.data);
       await deps.telegram.notify(
         {
-          title: '✅ SUBSCRIPTION GIVEN',
+          title: '💎 SUBSCRIPTION GIVEN',
+          tone: 'success',
           rows: [
             ['Name', u.shopName || u.displayName || '—'],
             ['User ID', u.accountId],

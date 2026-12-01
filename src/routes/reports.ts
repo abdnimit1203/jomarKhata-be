@@ -66,7 +66,8 @@ export function registerReportRoutes(
     });
     await deps.telegram.notify(
       {
-        title: '🐞 NEW ISSUE REPORT',
+        title: '🚨 NEW ISSUE REPORT',
+        tone: 'danger',
         rows: [
           ['Shop', shop || '—'],
           ['Name', name],

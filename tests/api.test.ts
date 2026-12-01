@@ -421,6 +421,14 @@ describe('telegram message look', () => {
     expect(local.reply_markup).toBeUndefined();
     expect(local.text).toContain('View user: http://localhost:3000/admin/users/x');
   });
+
+  it('coloured button: tone becomes Telegram style (blue user, red report, green money)', () => {
+    const btn = { text: 'View', url: 'https://jk.app/admin/x' };
+    for (const tone of ['primary', 'danger', 'success'] as const) {
+      const r = renderAlert({ title: 'X', rows: [], button: btn, tone }) as { reply_markup: { inline_keyboard: Array<Array<{ style?: string }>> } };
+      expect(r.reply_markup.inline_keyboard[0][0].style).toBe(tone);
+    }
+  });
 });
 
 describe('admin link for Telegram', () => {
