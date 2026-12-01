@@ -435,6 +435,23 @@ describe('plans and tutorial videos from settings', () => {
     expect(cfg.body.plans[1]).toMatchObject({ key: '6m', price: 999, listPrice: 1194 });
     expect(cfg.body.paymentQr).toEqual({ bkash: '', nagad: '' });
     expect(cfg.body.tutorialVideos.every((v: { url: string }) => v.url)).toBe(true);
+    // each video can name the page where its "▶ ভিডিও" button shows; one video per page
+    expect(cfg.body.tutorialVideos.find((v: { place?: string }) => v.place === 'sale')?.url).toMatch(/youtube/);
+    const vids = (place: string) => [
+      { title: 'ক', url: 'https://youtube.com/shorts/a', place: 'sale' },
+      { title: 'খ', url: 'https://youtube.com/shorts/b', place },
+    ];
+    expect((await request(app).put('/admin/settings').set(admin).send({ tutorialVideos: vids('sale') })).status).toBe(400);
+    expect((await request(app).put('/admin/settings').set(admin).send({ tutorialVideos: vids('nowhere') })).status).toBe(400);
+    expect((await request(app).put('/admin/settings').set(admin).send({ tutorialVideos: vids('dues') })).status).toBe(200);
+    expect((await request(app).get('/config')).body.tutorialVideos.map((v: { place: string }) => v.place)).toEqual(['sale', 'dues']);
+    // saved before places existed: a known link gets its default page, an unknown one stays list-only
+    await mongoose.connection.collection('settings').updateOne(
+      { _id: 'global' as never },
+      { $set: { tutorialVideos: [{ title: 'old', url: 'https://youtube.com/shorts/DCKmmYqQwfw' }, { title: 'x', url: 'https://youtube.com/shorts/zzzzzzzz' }] } },
+    );
+    expect((await request(app).get('/config')).body.tutorialVideos.map((v: { place: string }) => v.place)).toEqual(['sale', 'list']);
+    await mongoose.connection.collection('settings').deleteMany({});
     const plans = [{ key: '1m', label: '১ মাস', days: 30, price: 199, listPrice: 250, badge: 'লঞ্চ অফার' }];
     expect((await request(app).put('/admin/settings').set(admin).send({ plans })).status).toBe(200);
     expect((await request(app).get('/config')).body.plans[0]).toMatchObject({ listPrice: 250, badge: 'লঞ্চ অফার' });
