@@ -219,7 +219,8 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
       created = true;
       await telegram.notify(
         {
-          title: '🆕 NEW USER',
+          title: '👤 NEW USER',
+          tone: 'primary',
           rows: [
             ['Name', user.displayName || '—'],
             ['User ID', user.accountId],
@@ -270,6 +271,7 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
     await telegram.notify(
       {
         title: '🎁 REFERRAL ADDED',
+        tone: 'primary',
         rows: [
           ['Name', updated.shopName || updated.displayName || '—'],
           ['User ID', updated.accountId],

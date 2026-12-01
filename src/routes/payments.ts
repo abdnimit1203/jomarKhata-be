@@ -114,7 +114,8 @@ export function registerPaymentRoutes(
       // one tap → the request list filtered to this TrxID (approve right there)
       await deps.telegram.notify(
         {
-          title: "💰 NEW PAYMENT REQUEST",
+          title: "💳 NEW PAYMENT REQUEST",
+          tone: "success",
           rows: [
             ["Name", user.shopName || user.displayName || "—"],
             ["User ID", user.accountId],

@@ -8,24 +8,30 @@
  * Message look (owner, 2026-11-25): English, one fact per line, bold title, and a "View …" button
  * that opens the right dashboard page in one tap:
  *
- *   🆕 NEW USER
+ *   👤 NEW USER
  *
  *   Name: Rahim Store
  *   User ID: JK-4821-0937
  *   Email: rahim@example.com
  *   Login: Google
- *   [ View user ↗ ]
+ *   [ View user ↗ ]   (blue button)
  */
 import type { Config } from '../config.js';
 
 export interface Alert {
-  /** e.g. "🆕 NEW USER" */
+  /** e.g. "👤 NEW USER" */
   title: string;
   /** [label, value] rows; empty values are skipped. */
   rows: Array<[string, string | number | null | undefined]>;
   /** Free text under the rows (e.g. the report message). */
   body?: string;
   button?: { text: string; url: string };
+  /**
+   * Button colour (owner, 2026-12-01). Telegram offers only three (Bot API `style`, clients from
+   * Feb 2026; older apps show a plain button): primary = blue (people), danger = red (problems),
+   * success = green (money).
+   */
+  tone?: 'primary' | 'danger' | 'success';
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -44,7 +50,9 @@ export function renderAlert(a: Alert): { text: string; reply_markup?: unknown } 
   const withButton = a.button && buttonAllowed(a.button.url);
   return {
     text: lines.join('\n'),
-    ...(withButton ? { reply_markup: { inline_keyboard: [[{ text: `${a.button!.text} ↗`, url: a.button!.url }]] } } : {}),
+    ...(withButton
+      ? { reply_markup: { inline_keyboard: [[{ text: `${a.button!.text} ↗`, url: a.button!.url, ...(a.tone ? { style: a.tone } : {}) }]] } }
+      : {}),
   };
 }
 
