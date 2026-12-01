@@ -409,6 +409,48 @@ describe('cloud backup', () => {
     const doc = await mongoose.connection.collection('cloudbackups').findOne({});
     expect(doc?.previous?.payload.length).toBe(1_500_000);
   });
+
+  it('multi-phone guard: an old phone cannot overwrite a newer copy unless the owner forces it', async () => {
+    await login('m1|m1@example.com');
+    const auth = { authorization: 'Bearer m1|m1@example.com' };
+    const body = (payload: string, baseRevision: number | null, extra: Record<string, unknown> = {}) => ({ encoding: 'plain', payload, size: payload.length, baseRevision, ...extra });
+
+    const a = await request(app).put('/me/backup').set(auth).send(body('{"phone":"A1"}', null, { entries: 5, dataAt: '2026-12-01T10:00:00.000Z' }));
+    expect(a.status).toBe(200);
+    expect(a.body.revision).toBe(1);
+    const a2 = await request(app).put('/me/backup').set(auth).send(body('{"phone":"A2"}', 1, { entries: 6 }));
+    expect(a2.body.revision).toBe(2);
+
+    // phone B last saw revision 1 (or never saw any) → refused, cloud unchanged
+    for (const stale of [1, null]) {
+      const b = await request(app).put('/me/backup').set(auth).send(body('{"phone":"B"}', stale));
+      expect(b.status).toBe(409);
+      expect(b.body).toMatchObject({ error: 'cloud_newer', cloud: { revision: 2, entries: 6 } });
+    }
+    expect((await request(app).get('/me/backup').set(auth)).body.payload).toBe('{"phone":"A2"}');
+
+    // owner confirmed on phone B → overwrite, previous keeps A2
+    const forced = await request(app).put('/me/backup').set(auth).send(body('{"phone":"B"}', 1, { force: true }));
+    expect(forced.body.revision).toBe(3);
+    const meta = await request(app).get('/me/backup/meta').set(auth);
+    expect(meta.body).toMatchObject({ exists: true, revision: 3 });
+    const doc = await mongoose.connection.collection('cloudbackups').findOne({ accountId: (await mongoose.connection.collection('users').findOne({ email: 'm1@example.com' }))?.accountId });
+    expect(doc?.previous?.payload).toBe('{"phone":"A2"}');
+  });
+
+  it('copies saved before the guard (no revision) are adopted by the first guarded save, then guarded', async () => {
+    await login('l1|l1@example.com');
+    const auth = { authorization: 'Bearer l1|l1@example.com' };
+    await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"old":true}', size: 12 }); // old app: no baseRevision
+    const users = mongoose.connection.collection('users');
+    const accountId = (await users.findOne({ email: 'l1@example.com' }))?.accountId;
+    await mongoose.connection.collection('cloudbackups').updateOne({ accountId }, { $unset: { 'current.revision': '' } }); // as saved by the old backend
+    const first = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"new":"one"}', size: 13, baseRevision: null });
+    expect(first.status).toBe(200);
+    expect(first.body.revision).toBe(1);
+    const stale = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"new":"two"}', size: 13, baseRevision: null });
+    expect(stale.status).toBe(409);
+  });
 });
 
 describe('telegram message look', () => {
