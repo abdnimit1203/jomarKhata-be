@@ -13,6 +13,15 @@ const copy = {
   shopName: { type: String, default: '' },
   appVersion: { type: String, default: '' },
   savedAt: { type: Date, required: true },
+  /**
+   * Multi-phone guard (owner, 2026-12-01): +1 on every save. A phone sends the revision it last saw;
+   * if another phone saved since, the save is refused instead of overwriting newer data.
+   * Copies saved before this field existed have none (treated as 0).
+   */
+  revision: { type: Number, default: 0 },
+  /** Entries in the khata and when it last changed (shown side by side before a restore/overwrite). */
+  entries: { type: Number, default: 0 },
+  dataAt: { type: Date, default: null },
 };
 
 const cloudBackupSchema = new Schema(
