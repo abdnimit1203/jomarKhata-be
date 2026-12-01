@@ -288,6 +288,78 @@ describe('payments: request → approve / reject', () => {
 });
 
 
+describe('paid time: money and dates (architecture review 01/12/2026)', () => {
+  const admin = { authorization: 'Bearer own|owner@example.com' };
+  beforeEach(async () => {
+    await mongoose.connection.collection('paymentrequests').deleteMany({});
+    await mongoose.connection.collection('subscriptionlogs').deleteMany({});
+    await mongoose.connection.collection('settings').deleteMany({});
+  });
+  const pay = (auth: object, plan: string, trxId: string) => request(app).post('/me/payments').set(auth).send({ plan, method: 'bkash', trxId });
+
+  it('a revoked payment is not counted as income (approve + revoke = ৳0)', async () => {
+    await login('own|owner@example.com');
+    await login('m1|m1@example.com');
+    const auth = { authorization: 'Bearer m1|m1@example.com' };
+    const r = await pay(auth, '1m', 'REV0000001');
+    await request(app).post(`/admin/payments/${r.body.request._id}/approve`).set(admin);
+    let month = (await request(app).get('/admin/stats').set(admin)).body.revenueByMonth.at(-1);
+    expect(month).toMatchObject({ taka: 199, orders: 1 });
+    await request(app).post(`/admin/payments/${r.body.request._id}/revoke`).set(admin).send({ reason: 'ভুল ক্লিক' });
+    month = (await request(app).get('/admin/stats').set(admin)).body.revenueByMonth.at(-1);
+    expect(month).toMatchObject({ taka: 0, orders: 0 });
+  });
+
+  it('two approvals at the same moment: the days of both payments are kept', async () => {
+    await login('own|owner@example.com');
+    const u = await login('m2|m2@example.com');
+    const auth = { authorization: 'Bearer m2|m2@example.com' };
+    const a = await pay(auth, '1m', 'SIM0000001');
+    const b = await pay(auth, '6m', 'SIM0000002');
+    const before = Date.parse(u.body.user.subscription.expiresAt);
+    const res = await Promise.all([
+      request(app).post(`/admin/payments/${a.body.request._id}/approve`).set(admin),
+      request(app).post(`/admin/payments/${b.body.request._id}/approve`).set(admin),
+    ]);
+    expect(res.map((x) => x.status)).toEqual([200, 200]);
+    const me = await request(app).get('/me').set(auth);
+    expect(Math.round((Date.parse(me.body.user.subscription.expiresAt) - before) / 86_400_000)).toBe(30 + 180);
+  });
+
+  it('approval never stays "approved" without the days (account gone → back to pending)', async () => {
+    await login('own|owner@example.com');
+    await login('m3|m3@example.com');
+    const r = await pay({ authorization: 'Bearer m3|m3@example.com' }, '1m', 'GONE000001');
+    await User.deleteOne({ email: 'm3@example.com' });
+    expect((await request(app).post(`/admin/payments/${r.body.request._id}/approve`).set(admin)).status).toBe(404);
+    const list = await request(app).get('/admin/payments').query({ status: 'all' }).set(admin);
+    expect(list.body.requests[0].status).toBe('pending');
+  });
+
+  it('"set date" = valid through the whole of that day in Dhaka', async () => {
+    await login('own|owner@example.com');
+    const u = await login('m4|m4@example.com');
+    const r = await request(app).post(`/admin/users/${u.body.user.accountId}/subscription`).set(admin).send({ action: 'set_date', expiresAt: '2027-01-31', plan: 'custom' });
+    expect(r.body.user.subscription.expiresAt).toBe('2027-01-31T17:59:59.999Z'); // 31/01 23:59:59 Dhaka
+  });
+
+  it('uploading a payment QR does not freeze the trial days at 30 (env still counts)', async () => {
+    await login('own|owner@example.com');
+    await request(app).put('/admin/payment-qr').set(admin).send({ method: 'nagad', url: `${EP}/jomarkhata/payment-qr/n1.png`, fileId: 'n1' });
+    const doc = await mongoose.connection.collection('settings').findOne({ _id: 'global' as never });
+    expect(doc?.trialDays).toBeUndefined();
+  });
+
+  it('an email taken out of SUPER_ADMIN_EMAILS is no longer an admin', async () => {
+    await login('ex|ex-admin@example.com');
+    await User.updateOne({ email: 'ex-admin@example.com' }, { $set: { role: 'super_admin' } });
+    const auth = { authorization: 'Bearer ex|ex-admin@example.com' };
+    expect((await request(app).get('/admin/me').set(auth)).status).toBe(403);
+    const again = await login('ex|ex-admin@example.com');
+    expect(again.body.user.role).toBe('user');
+  });
+});
+
 describe('admin search & user extras', () => {
   const admin = { authorization: 'Bearer own|owner@example.com' };
   it('shop identity from the app; Bangla/English digits both match; login method; promoter toggle', async () => {

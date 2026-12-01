@@ -33,7 +33,7 @@ npm test                # API tests (in-memory MongoDB, fake tokens; no internet
 |---|---|
 | `MONGODB_URI` | MongoDB Atlas → Database → Connect → Drivers. Put `jomarkhata` as the DB name. Atlas → Network Access: allow your server's IP (or 0.0.0.0/0 while testing). |
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Firebase console → Project settings → Service accounts → **Generate new private key** (JSON). Keep the key in double quotes with `\n`. |
-| `SUPER_ADMIN_EMAILS` | Your own login email(s): these accounts get the super-admin role. |
+| `SUPER_ADMIN_EMAILS` | Your own login email(s): these accounts get the super-admin role. It is the only source: an email taken out of this list loses the admin panel at once. |
 | `CORS_ORIGINS` | `http://localhost:3000` plus your Vercel / production URL. |
 | `TRIAL_DAYS` | Free trial for new accounts (default 30). |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_CHAT_ID` | Optional. Bot from @BotFather; your chat ID from @userinfobot. |

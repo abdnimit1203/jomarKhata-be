@@ -13,7 +13,9 @@ const settingsSchema = new Schema(
     supportEmail: { type: String, default: '' },
     /** Floating "সমস্যা জানান" button in the app; the owner turns it off from the dashboard. */
     bugReportEnabled: { type: Boolean, default: true },
-    trialDays: { type: Number, default: 30, min: 0, max: 365 },
+    // no schema default: an upsert from elsewhere (e.g. the QR upload) would write 30 and hide
+    // TRIAL_DAYS from env. getSettings() fills it: saved value → env → 30.
+    trialDays: { type: Number, min: 0, max: 365 },
     referralRate: { type: Number, default: 0.2, min: 0, max: 1 },
     paymentNumbers: {
       bkash: { type: String, default: '' },
