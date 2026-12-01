@@ -54,8 +54,11 @@ export function registerBackupRoutes(app: Express, userGuard: RequestHandler[]) 
     const now = new Date();
     const existing = await CloudBackup.findOne({ userId: user._id }, { current: 1 }).lean<{ current?: Meta & Record<string, unknown> }>();
     const cloudRev = existing?.current?.revision ?? 0;
+    // A copy saved before the guard existed has no revision, and no phone knows one yet: the first
+    // guarded save adopts it (as before the update). From then on every save must match.
+    const legacyAdopt = !!existing?.current && typeof existing.current.revision !== 'number' && baseRevision === null;
     // A phone that knows the guard (sent baseRevision, even null) must have seen the latest copy.
-    if (existing?.current && baseRevision !== undefined && !force && baseRevision !== cloudRev) {
+    if (existing?.current && baseRevision !== undefined && !force && !legacyAdopt && baseRevision !== cloudRev) {
       return res.status(409).json({
         error: 'cloud_newer',
         message: 'অনলাইনে অন্য ফোন থেকে রাখা নতুন খাতা আছে। আগে সেটা দেখে নিন।',
