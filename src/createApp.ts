@@ -25,7 +25,7 @@ import { adminUrl, list, type Config } from './config.js';
 import { newAccountId, newReferralCode, normalizeReferralCode } from './lib/ids.js';
 import { contactRow, type Telegram } from './lib/telegram.js';
 import { makeImageKit, type ImageKitApi } from './lib/imagekit.js';
-import { getSettings, Settings, type SettingsValue } from './models/Settings.js';
+import { getSettings, Settings, VIDEO_PLACES, type SettingsValue } from './models/Settings.js';
 import { canAddReferral, publicUser, User, type UserDoc } from './models/User.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { subscriptionStatus } from './lib/subscription.js';
@@ -81,8 +81,19 @@ const settingsInput = z
     paymentNumbers: z.object({ bkash: z.string().max(40), nagad: z.string().max(40), bank: z.string().max(200) }).partial(),
     telegramChatIds: z.array(z.string().trim().regex(TELEGRAM_CHAT_ID, 'Telegram chat ID সংখ্যা হতে হবে')).max(10),
     tutorialVideos: z
-      .array(z.object({ title: z.string().trim().min(1).max(80), url: z.union([z.literal(''), z.string().trim().url().max(300)]) }))
-      .max(12),
+      .array(
+        z.object({
+          title: z.string().trim().min(1).max(80),
+          url: z.union([z.literal(''), z.string().trim().url().max(300)]),
+          place: z.union([z.literal(''), z.enum(VIDEO_PLACES)]).optional(),
+        }),
+      )
+      .max(20)
+      // one video per page (the button opens exactly one)
+      .refine((vs) => {
+        const used = vs.map((v) => v.place).filter((p) => p && p !== 'list');
+        return new Set(used).size === used.length;
+      }, 'একটা পাতায় একটাই ভিডিও দেওয়া যায়।'),
     plans: z
       .array(
         z.object({

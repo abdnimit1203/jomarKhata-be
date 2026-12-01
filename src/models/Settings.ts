@@ -38,7 +38,7 @@ const settingsSchema = new Schema(
       nagad: { type: String, default: '' },
     },
     /** Tutorial videos (YouTube links) shown on the landing page and in the app. */
-    tutorialVideos: { type: [{ _id: false, title: String, url: String }], default: undefined },
+    tutorialVideos: { type: [{ _id: false, title: String, url: String, place: String }], default: undefined },
     /** Who receives Telegram alerts (the bot token itself stays in .env). */
     telegramChatIds: { type: [String], default: [] },
     updatedBy: { type: String, default: '' },
@@ -62,9 +62,17 @@ export interface SettingsValue {
   tutorialVideos: TutorialVideo[];
 }
 
+/**
+ * Where a video's "▶ ভিডিও" button shows in the app (owner, 01/12/2026; docs/plans/VIDEO_HELP_PLAN.md).
+ * '' / 'list' = only in the video list. One video per page.
+ */
+export const VIDEO_PLACES = ['list', 'start', 'sale', 'purchase', 'cash', 'dues', 'party', 'reports', 'stock', 'settings'] as const;
+export type VideoPlace = (typeof VIDEO_PLACES)[number];
+
 export interface TutorialVideo {
   title: string;
   url: string;
+  place?: VideoPlace | '';
 }
 
 export interface Plan {
@@ -86,12 +94,26 @@ export const DEFAULT_PLANS: Plan[] = [
 ];
 
 export const DEFAULT_TUTORIALS: TutorialVideo[] = [
-  { title: 'জমারখাতা কী?', url: 'https://youtube.com/shorts/u9SRRsnLCVA' },
-  { title: 'ফোনে ইনস্টল আর খাতা খোলা', url: 'https://youtube.com/shorts/T9aNWPitceE' },
-  { title: 'বিক্রি লেখা', url: 'https://youtube.com/shorts/g-W9wEQuml0' },
-  { title: 'বাকির হিসাব', url: 'https://youtube.com/shorts/W9l7I4PHLw0' },
-  { title: 'পুরো টিউটোরিয়াল', url: 'https://youtube.com/shorts/9U2TcBv50LM' },
+  { title: 'জমারখাতা কী?', url: 'https://youtube.com/shorts/u9SRRsnLCVA', place: 'list' },
+  { title: 'ফোনে ইনস্টল আর খাতা খোলা', url: 'https://youtube.com/shorts/Fi8aHoI28iQ', place: 'start' },
+  { title: 'বিক্রি লেখা', url: 'https://youtube.com/shorts/DCKmmYqQwfw', place: 'sale' },
+  { title: 'বাকির হিসাব', url: 'https://youtube.com/shorts/BOAdCXXBKDk', place: 'dues' },
+  { title: 'পুরো টিউটোরিয়াল', url: 'https://youtube.com/shorts/9U2TcBv50LM', place: 'list' },
+  { title: 'নতুন কাস্টমার যোগ', url: 'https://youtube.com/shorts/8ERBXfoGHb4', place: 'list' },
+  { title: 'বাকির টাকা তুলুন', url: 'https://youtube.com/shorts/v-m-iKynfQ4', place: 'party' },
+  { title: 'মাল কেনার সাথেই ক্যাশ ও বাকি মিলান', url: 'https://youtube.com/shorts/uXnsm3i1WQ4', place: 'purchase' },
 ];
+
+const videoId = (url: string) => url.match(/(?:shorts\/|v=|youtu\.be\/)([\w-]{6,})/)?.[1] ?? url;
+/**
+ * Videos saved before "কোথায় দেখাবে" existed have no place: a known link gets its default page, so
+ * the "▶ ভিডিও" buttons work right after deploy without the owner re-saving anything.
+ */
+function withDefaultPlace(v: TutorialVideo): TutorialVideo {
+  if (v.place) return { title: v.title, url: v.url, place: v.place };
+  const known = DEFAULT_TUTORIALS.find((d) => videoId(d.url) === videoId(v.url));
+  return { title: v.title, url: v.url, place: known?.place ?? 'list' };
+}
 
 /** Current settings; created with defaults on first use. `fallback` fills from env until edited. */
 export async function getSettings(fallback: Partial<SettingsValue> = {}): Promise<SettingsValue> {
@@ -105,7 +127,7 @@ export async function getSettings(fallback: Partial<SettingsValue> = {}): Promis
     paymentNumbers: { bkash: '', nagad: '', bank: '', ...(doc?.paymentNumbers ?? {}) },
     paymentQr: { bkash: '', nagad: '', ...(doc?.paymentQr ?? {}) },
     paymentQrFileIds: { bkash: '', nagad: '', ...(doc?.paymentQrFileIds ?? {}) },
-    tutorialVideos: doc?.tutorialVideos?.length ? doc.tutorialVideos : DEFAULT_TUTORIALS,
+    tutorialVideos: doc?.tutorialVideos?.length ? doc.tutorialVideos.map(withDefaultPlace) : DEFAULT_TUTORIALS,
     telegramChatIds: doc?.telegramChatIds?.length ? doc.telegramChatIds : (fallback.telegramChatIds ?? []),
     plans: doc?.plans?.length ? doc.plans : DEFAULT_PLANS,
   };
