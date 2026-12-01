@@ -27,7 +27,8 @@ import { contactRow, type Telegram } from './lib/telegram.js';
 import { makeImageKit, type ImageKitApi } from './lib/imagekit.js';
 import { getSettings, Settings, type SettingsValue } from './models/Settings.js';
 import { canAddReferral, publicUser, User, type UserDoc } from './models/User.js';
-import { registerAdminRoutes, subscriptionStatus } from './routes/admin.js';
+import { registerAdminRoutes } from './routes/admin.js';
+import { subscriptionStatus } from './lib/subscription.js';
 import { registerPaymentRoutes } from './routes/payments.js';
 import { registerReportRoutes } from './routes/reports.js';
 import { registerUploadRoutes } from './routes/uploads.js';
@@ -156,7 +157,9 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
   };
 
   const requireSuperAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
-    if (req.user!.role !== 'super_admin' || !req.token!.email_verified) return res.status(403).json({ error: 'forbidden' });
+    const u = req.user!;
+    // role AND the env list: taking an email out of SUPER_ADMIN_EMAILS closes the panel at once
+    if (u.role !== 'super_admin' || !superAdmins.has(u.email) || !req.token!.email_verified) return res.status(403).json({ error: 'forbidden' });
     next();
   };
 
@@ -239,6 +242,8 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
       if (t.firebase?.sign_in_provider) user.signInProvider = t.firebase.sign_in_provider;
       if (t.email_verified) user.emailVerified = true;
       if (superAdmins.has(user.email) && t.email_verified && user.role !== 'super_admin') user.role = 'super_admin';
+      // removed from SUPER_ADMIN_EMAILS → no longer an admin (the env list is the only source)
+      if (user.role === 'super_admin' && !superAdmins.has(user.email)) user.role = 'user';
       await (user as unknown as { save(): Promise<unknown> }).save();
     }
 

@@ -18,9 +18,8 @@ import { searchRegex } from "../lib/search.js";
 import { contactRow, type Telegram } from "../lib/telegram.js";
 import { PaymentRequest } from "../models/PaymentRequest.js";
 import type { SettingsValue } from "../models/Settings.js";
-import { User, type UserDoc } from "../models/User.js";
-import { SubscriptionLog } from "../models/SubscriptionLog.js";
-import { extendSubscription } from "./admin.js";
+import type { UserDoc } from "../models/User.js";
+import { grantDays, takeBackPayment } from "../lib/subscription.js";
 
 const PAGE = 30;
 const METHOD_EN: Record<string, string> = {
@@ -209,20 +208,35 @@ export function registerPaymentRoutes(
           error: "not_pending",
           message: "এই রিকোয়েস্ট আগেই দেখা হয়েছে।",
         });
-    const u = (await User.findById(pr.userId)) as UserDoc | null;
-    if (!u) return res.status(404).json({ error: "no_user" });
+    // the request is already marked approved; if giving the days fails, put it back to pending so
+    // it can be approved again (never "approved" without the days)
+    const undoClaim = () =>
+      PaymentRequest.updateOne(
+        { _id: pr._id, status: "approved" },
+        { $set: { status: "pending", decidedBy: "", decidedAt: null } },
+      );
+    let r: Awaited<ReturnType<typeof grantDays>>;
+    try {
+      r = await grantDays(pr.userId, pr.days, pr.plan, admin.email, {
+        amount: pr.amount,
+        method: pr.method,
+        trxId: pr.trxId,
+        note: `payment ${pr._id}`,
+      });
+    } catch (err) {
+      await undoClaim();
+      throw err;
+    }
+    if (!r) {
+      await undoClaim();
+      return res.status(404).json({ error: "no_user" });
+    }
     pr.subscriptionBefore = {
-      status: u.subscription.status,
-      plan: u.subscription.plan,
-      expiresAt: u.subscription.expiresAt,
+      status: r.user.subscription.status,
+      plan: r.user.subscription.plan,
+      expiresAt: r.before,
     };
-    const after = await extendSubscription(u, pr.days, pr.plan, admin.email, {
-      amount: pr.amount,
-      method: pr.method,
-      trxId: pr.trxId,
-      note: `payment ${pr._id}`,
-    });
-    pr.expiresAtAfter = after;
+    pr.expiresAtAfter = r.after;
     await pr.save();
     res.json({ request: pr });
   });
@@ -255,48 +269,23 @@ export function registerPaymentRoutes(
           error: "not_approved",
           message: "শুধু অনুমোদিত অর্ডার ফেরত নেওয়া যায়।",
         });
-    const u = (await User.findById(pr.userId)) as UserDoc | null;
-    if (!u) return res.status(404).json({ error: "no_user" });
-    const before = u.subscription.expiresAt;
-    const prev = pr.subscriptionBefore;
-    // nothing changed since the approval → back exactly to how it was; otherwise take the days off
-    const untouched =
-      pr.expiresAtAfter &&
-      before.getTime() === new Date(pr.expiresAtAfter).getTime() &&
-      prev?.expiresAt;
-    const after = untouched
-      ? new Date(prev.expiresAt)
-      : new Date(before.getTime() - pr.days * 86_400_000);
-    const status = untouched
-      ? prev.status
-      : after.getTime() < Date.now()
-        ? "expired"
-        : u.subscription.status;
-    const plan = untouched ? prev.plan : u.subscription.plan;
-    await User.updateOne(
-      { _id: u._id },
-      {
-        $set: {
-          "subscription.expiresAt": after,
-          "subscription.status": status,
-          "subscription.plan": plan,
-        },
-      },
-    );
-    await SubscriptionLog.create({
-      userId: u._id,
-      accountId: u.accountId,
-      action: "revoke",
-      plan,
-      days: -pr.days,
-      before,
-      after,
-      amount: pr.amount,
-      method: pr.method,
-      trxId: pr.trxId,
-      note: `revoked payment ${pr._id}: ${reason.data.reason}`,
-      by: admin.email,
-    });
+    // same rule as approve: never "revoked" while the days are still there
+    const undoClaim = () =>
+      PaymentRequest.updateOne(
+        { _id: pr._id, status: "revoked" },
+        { $set: { status: "approved", revokedBy: "", revokedAt: null, reason: "" } },
+      );
+    let r: Awaited<ReturnType<typeof takeBackPayment>>;
+    try {
+      r = await takeBackPayment(pr.userId, pr, reason.data.reason, admin.email);
+    } catch (err) {
+      await undoClaim();
+      throw err;
+    }
+    if (!r) {
+      await undoClaim();
+      return res.status(404).json({ error: "no_user" });
+    }
     res.json({ request: pr });
   });
 
