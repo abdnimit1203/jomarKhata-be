@@ -343,6 +343,25 @@ describe('paid time: money and dates (architecture review 01/12/2026)', () => {
     expect(r.body.user.subscription.expiresAt).toBe('2027-01-31T17:59:59.999Z'); // 31/01 23:59:59 Dhaka
   });
 
+  it('subscriber list: ending soonest first, ending-in-7/30-days filters, last payment shown', async () => {
+    await login('own|owner@example.com');
+    const a = await login('l1|l1@example.com');
+    const b = await login('l2|l2@example.com');
+    const give = (id: string, days: number, amount: number) =>
+      request(app).post(`/admin/users/${id}/subscription`).set(admin).send({ action: 'extend', days, plan: 'p', amount, method: 'bkash' });
+    await give(a.body.user.accountId, 365, 1799);
+    await give(b.body.user.accountId, 30, 199);
+    const paid = await request(app).get('/admin/users').query({ filter: 'paid' }).set(admin);
+    expect(paid.body.users.map((u: { email: string }) => u.email)).toEqual(['l2@example.com', 'l1@example.com']);
+    expect(paid.body.users[0].lastPayment).toMatchObject({ amount: 199, method: 'bkash' });
+    await request(app).post(`/admin/users/${b.body.user.accountId}/subscription`).set(admin).send({ action: 'set_date', expiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10), plan: 'p' });
+    const soon = await request(app).get('/admin/users').query({ filter: 'ending7' }).set(admin);
+    expect(soon.body.users.map((u: { email: string }) => u.email)).toEqual(['l2@example.com']);
+    const month = await request(app).get('/admin/users').query({ filter: 'ending30' }).set(admin);
+    expect(month.body.users.map((u: { email: string }) => u.email)).toContain('l2@example.com');
+    expect(month.body.users.map((u: { email: string }) => u.email)).not.toContain('l1@example.com');
+  });
+
   it('uploading a payment QR does not freeze the trial days at 30 (env still counts)', async () => {
     await login('own|owner@example.com');
     await request(app).put('/admin/payment-qr').set(admin).send({ method: 'nagad', url: `${EP}/jomarkhata/payment-qr/n1.png`, fileId: 'n1' });

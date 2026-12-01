@@ -1,7 +1,8 @@
 /**
  * Super-admin routes (all behind requireToken → requireUser → requireSuperAdmin):
  *   GET  /admin/stats                         counts + subscriptions ending within 7 days
- *   GET  /admin/users?q=&page=                search by account ID, email, phone, shop, referral code
+ *   GET  /admin/users?q=&filter=&page=        search by account ID, email, phone, shop, referral code;
+ *                                             filter all|trial|paid|expired|blocked|ending7|ending30
  *   GET  /admin/users/:accountId              one user + referrals + subscription history
  *   POST /admin/users/:accountId/subscription extend by days / set an end date / expire now (logged)
  *   POST /admin/users/:accountId/status       { status: 'active' | 'blocked' }
@@ -47,6 +48,27 @@ const paymentInput = z.object({
   trxId: z.string().max(60).default(''),
   note: z.string().max(300).default(''),
 });
+
+/**
+ * List order (owner, 01/12/2026): subscribers whose time runs out first come first, so the
+ * owner can remind them; expired = most recently expired first; everyone else newest first.
+ */
+function sortFor(filter: string): Record<string, 1 | -1> {
+  if (['trial', 'paid', 'ending7', 'ending30'].includes(filter)) return { 'subscription.expiresAt': 1 };
+  if (filter === 'expired') return { 'subscription.expiresAt': -1 };
+  return { createdAt: -1 };
+}
+
+/** Latest money-in per user (plan, ৳, method, when) for one page of the list: one query. */
+async function lastPayments(ids: unknown[]) {
+  if (!ids.length) return new Map<string, { amount: number; method: string; plan: string; at: Date }>();
+  const rows = (await SubscriptionLog.aggregate([
+    { $match: { userId: { $in: ids }, action: 'extend', amount: { $gt: 0 } } },
+    { $sort: { createdAt: -1 } },
+    { $group: { _id: '$userId', amount: { $first: '$amount' }, method: { $first: '$method' }, plan: { $first: '$plan' }, at: { $first: '$createdAt' } } },
+  ])) as { _id: unknown; amount: number; method: string; plan: string; at: Date }[];
+  return new Map(rows.map(({ _id, ...r }) => [String(_id), r]));
+}
 
 export function registerAdminRoutes(
   app: Express,
@@ -98,14 +120,23 @@ export function registerAdminRoutes(
     if (filter === 'trial') Object.assign(where, { 'subscription.status': 'trial', 'subscription.expiresAt': { $gte: now } });
     if (filter === 'paid') Object.assign(where, { 'subscription.status': 'active', 'subscription.expiresAt': { $gte: now } });
     if (filter === 'expired') Object.assign(where, { 'subscription.expiresAt': { $lt: now } });
+    // "ending soon" (owner, 01/12/2026): trial or paid, still running, ends within 7 / 30 days
+    if (filter === 'ending7' || filter === 'ending30')
+      Object.assign(where, { 'subscription.expiresAt': { $gte: now, $lte: new Date(now.getTime() + (filter === 'ending7' ? 7 : 30) * DAY) } });
     // blocked accounts live only in their own tab (owner: keep them aside, out of the main lists)
     if (filter === 'blocked') Object.assign(where, { status: 'blocked' });
     else Object.assign(where, { status: { $ne: 'blocked' } });
     const [total, users] = await Promise.all([
       User.countDocuments(where),
-      User.find(where).sort({ createdAt: -1 }).skip((page - 1) * PAGE).limit(PAGE),
+      User.find(where).sort(sortFor(filter)).skip((page - 1) * PAGE).limit(PAGE),
     ]);
-    res.json({ total, page, pageSize: PAGE, users: (users as UserDoc[]).map(row) });
+    const paid = await lastPayments((users as UserDoc[]).map((u) => u._id));
+    res.json({
+      total,
+      page,
+      pageSize: PAGE,
+      users: (users as UserDoc[]).map((u) => ({ ...row(u), lastPayment: paid.get(String(u._id)) ?? null })),
+    });
   });
 
   app.get('/admin/users/:accountId', ...guard, async (req, res) => {
