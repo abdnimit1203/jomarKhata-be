@@ -179,7 +179,14 @@ export function registerAdminRoutes(
       activityOf([u._id]),
     ]);
     res.json({
-      user: { ...row(u), activity: activity.get(String(u._id)) ?? null },
+      user: {
+        ...row(u),
+        activity: activity.get(String(u._id)) ?? null,
+        // last few devices the app was opened on, newest first (src/lib/devices.ts)
+        devices: ((u as unknown as { devices?: Array<Record<string, unknown>> }).devices ?? []).map(
+          ({ platform, osVersion, model, browser, installed, firstSeenAt, lastSeenAt }) => ({ platform, osVersion, model, browser, installed, firstSeenAt, lastSeenAt }),
+        ),
+      },
       referredBy: referrer ? { accountId: (referrer as UserDoc).accountId, email: (referrer as UserDoc).email, referralCode: (referrer as UserDoc).referralCode } : null,
       referred: (referred as UserDoc[]).map(row),
       history,

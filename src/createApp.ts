@@ -33,6 +33,7 @@ import { registerPaymentRoutes } from './routes/payments.js';
 import { registerReportRoutes } from './routes/reports.js';
 import { registerUploadRoutes } from './routes/uploads.js';
 import { backupBodyParser, registerBackupRoutes } from './routes/backup.js';
+import { isNewDevice, parseDevice, recordDevice, type DeviceRow } from './lib/devices.js';
 
 /** Result of verifying a Firebase ID token (firebase-admin in production, a fake in tests). */
 export interface VerifiedToken {
@@ -275,9 +276,15 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
   app.get('/me', requireToken, requireUser, async (req: AuthedRequest, res) => {
     const u = req.user!;
     const now = new Date();
-    if (!u.lastSeenAt || now.getTime() - new Date(u.lastSeenAt).getTime() > SEEN_EVERY_MS) {
+    // Device (owner, 2026-12-03): written with the hourly "last seen", or at once for a new device.
+    const device = parseDevice(req.query.device);
+    const devices = ((u as unknown as { devices?: DeviceRow[] }).devices ?? []) as DeviceRow[];
+    const due = !u.lastSeenAt || now.getTime() - new Date(u.lastSeenAt).getTime() > SEEN_EVERY_MS;
+    if (due || (device && isNewDevice(devices, device))) {
+      const set: Record<string, unknown> = { lastSeenAt: now };
+      if (device) set.devices = recordDevice(devices, device, now);
       u.lastSeenAt = now;
-      await User.updateOne({ _id: u._id }, { $set: { lastSeenAt: now } });
+      await User.updateOne({ _id: u._id }, { $set: set });
     }
     res.json({ user: publicUser(req.user!, { referredUsers: await referredCount(req.user!) }), serverTime: new Date().toISOString() });
   });

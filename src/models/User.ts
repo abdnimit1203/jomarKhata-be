@@ -41,6 +41,23 @@ const userSchema = new Schema(
 
     subscription: { type: subscriptionSchema, required: true },
     lastSeenAt: { type: Date, default: Date.now },
+    /** Last few devices the app was opened on (admin display only; see src/lib/devices.ts). */
+    devices: {
+      type: [
+        {
+          _id: false,
+          key: String,
+          platform: String,
+          osVersion: String,
+          model: String,
+          browser: String,
+          installed: Boolean,
+          firstSeenAt: Date,
+          lastSeenAt: Date,
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: true },
 );

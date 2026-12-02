@@ -105,6 +105,24 @@ describe('auth', () => {
     expect(me.body.user.referralStats.referredUsers).toBe(1);
   });
 
+  it('devices: /me?device= is remembered for the admin, newest first, max 5, junk ignored', async () => {
+    await login('own|owner@example.com');
+    const a = await login('dv|dev@example.com');
+    const open = (d: unknown) =>
+      request(app).get('/me').query({ device: typeof d === 'string' ? d : JSON.stringify(d) }).set('authorization', 'Bearer dv|dev@example.com');
+    const phone = { platform: 'Android', osVersion: '14', model: 'RMX3830', browser: 'Chrome', installed: true };
+    expect((await open(phone)).status).toBe(200);
+    expect((await open({ platform: 'Windows', browser: 'Chrome' })).status).toBe(200); // new device → written at once
+    expect((await open('not json{')).status).toBe(200); // junk never breaks /me
+    for (let i = 0; i < 6; i++) await open({ platform: 'Android', model: `M${i}`, browser: 'Chrome' });
+    const detail = await request(app).get(`/admin/users/${a.body.user.accountId}`).set('authorization', 'Bearer own|owner@example.com');
+    const devices = detail.body.user.devices as Array<{ model: string; platform: string }>;
+    expect(devices).toHaveLength(5);
+    expect(devices[0].model).toBe('M5'); // newest first
+    expect(devices.some((d) => d.model === 'RMX3830')).toBe(false); // oldest dropped
+    expect(Object.keys(devices[0])).not.toContain('key');
+  });
+
   it('super admin by email; others get 403 on /admin/me; blocked users are refused', async () => {
     await login('own|owner@example.com');
     expect((await request(app).get('/admin/me').set('authorization', 'Bearer own|owner@example.com')).status).toBe(200);

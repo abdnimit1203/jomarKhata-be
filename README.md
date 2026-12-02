@@ -45,7 +45,7 @@ npm test                # API tests (in-memory MongoDB, fake tokens; no internet
 | GET | `/health` | liveness + server time |
 | GET | `/config` | public settings (trial days, referral rate) |
 | POST | `/auth/session` | after Firebase sign-in; creates the account on first login (unique account ID, referral code, trial); body `{ referralCode? }` |
-| GET | `/me` | the signed-in account |
+| GET | `/me` | the signed-in account. Optional `?device=<json>` (platform, osVersion, model, browser, installed) is kept for the admin, last 5 devices (`src/lib/devices.ts`) |
 | GET | `/subscription` | `{ status, expiresAt, serverTime }` |
 | GET | `/admin/me` | super admin only |
 | GET/PUT | `/admin/settings` | super admin: WhatsApp number, payment numbers, trial days, referral rate, Telegram chat IDs (no env change needed) |
