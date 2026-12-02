@@ -71,6 +71,8 @@ async function withUniqueRetry<T>(fn: () => Promise<T>, tries = 5): Promise<T> {
 
 const providerName = (p: string) => (p === 'google.com' ? 'Google' : p === 'password' ? 'Email' : p || '—');
 const TELEGRAM_CHAT_ID = /^-?\d{3,20}$/;
+/** "Last opened the app" is written at most this often per user. */
+const SEEN_EVERY_MS = 60 * 60_000;
 const settingsInput = z
   .object({
     supportWhatsApp: z.string().trim().max(20),
@@ -266,7 +268,17 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
     });
   });
 
+  /**
+   * The app calls this every time it opens (online). It also records "last opened the app" for the
+   * admin (owner, 2026-12-02), at most once an hour per user so opening the app often costs no writes.
+   */
   app.get('/me', requireToken, requireUser, async (req: AuthedRequest, res) => {
+    const u = req.user!;
+    const now = new Date();
+    if (!u.lastSeenAt || now.getTime() - new Date(u.lastSeenAt).getTime() > SEEN_EVERY_MS) {
+      u.lastSeenAt = now;
+      await User.updateOne({ _id: u._id }, { $set: { lastSeenAt: now } });
+    }
     res.json({ user: publicUser(req.user!, { referredUsers: await referredCount(req.user!) }), serverTime: new Date().toISOString() });
   });
 

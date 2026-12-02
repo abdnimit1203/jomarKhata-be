@@ -51,6 +51,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await User.deleteMany({});
+  await mongoose.connection.collection('cloudbackups').deleteMany({});
   sent.length = 0;
 });
 
@@ -216,6 +217,40 @@ describe('admin: users & subscriptions', () => {
     expect(detail.body.history[0]).toMatchObject({ action: 'extend', days: 180, amount: 999, trxId: 'ABC123', by: 'owner@example.com' });
     const sub = await request(app).get('/subscription').set('authorization', 'Bearer s2|shop2@example.com');
     expect(sub.body.status).toBe('active');
+  });
+
+  it('activity (2026-12-02): opening the app updates "last seen" at most hourly; online copy info; 7-day inactive filter', async () => {
+    await login('own|owner@example.com');
+    const u = await login('act|act@example.com');
+    const id = u.body.user.accountId;
+    const auth = { authorization: 'Bearer act|act@example.com' };
+    const users = mongoose.connection.collection('users');
+    const old = new Date(Date.now() - 10 * 86_400_000);
+    await users.updateOne({ email: 'act@example.com' }, { $set: { lastSeenAt: old } });
+
+    // gone quiet for 10 days → in the inactive filter
+    const quiet = await request(app).get('/admin/users').query({ filter: 'inactive7' }).set(admin);
+    expect(quiet.body.users.map((x: { accountId: string }) => x.accountId)).toEqual([id]);
+
+    // opens the app → last seen now; a second open within the hour does not write again
+    await request(app).get('/me').set(auth);
+    const seen = (await users.findOne({ email: 'act@example.com' }))?.lastSeenAt as Date;
+    expect(Date.now() - seen.getTime()).toBeLessThan(60_000);
+    const recent = new Date(Date.now() - 30 * 60_000);
+    await users.updateOne({ email: 'act@example.com' }, { $set: { lastSeenAt: recent } });
+    await request(app).get('/me').set(auth);
+    expect(((await users.findOne({ email: 'act@example.com' }))?.lastSeenAt as Date).getTime()).toBe(recent.getTime());
+    expect((await request(app).get('/admin/users').query({ filter: 'inactive7' }).set(admin)).body.users).toHaveLength(0);
+
+    // online copy → entries, last change and last save show in the list and the detail
+    expect((await request(app).get(`/admin/users/${id}`).set(admin)).body.user.activity).toBeNull();
+    const saved = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"khata":1}', size: 11, baseRevision: null, entries: 12, dataAt: '2026-12-02T09:00:00.000Z' });
+    expect(saved.status).toBe(200);
+    const list = await request(app).get('/admin/users').query({ q: id }).set(admin);
+    expect(list.body.users[0].activity).toMatchObject({ entries: 12, dataAt: '2026-12-02T09:00:00.000Z' });
+    expect(list.body.users[0].activity.savedAt).toBeTruthy();
+    expect(list.body.users[0].activity.payload).toBeUndefined();
+    expect((await request(app).get(`/admin/users/${id}`).set(admin)).body.user.activity).toMatchObject({ entries: 12 });
   });
 
   it('expire now → user sees expired; block/unblock; super admin cannot be blocked', async () => {

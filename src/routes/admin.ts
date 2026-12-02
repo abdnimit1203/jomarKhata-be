@@ -2,8 +2,9 @@
  * Super-admin routes (all behind requireToken → requireUser → requireSuperAdmin):
  *   GET  /admin/stats                         counts + subscriptions ending within 7 days
  *   GET  /admin/users?q=&filter=&page=        search by account ID, email, phone, shop, referral code;
- *                                             filter all|trial|paid|expired|blocked|ending7|ending30
- *   GET  /admin/users/:accountId              one user + referrals + subscription history
+ *                                             filter all|trial|paid|expired|blocked|ending7|ending30|inactive7
+ *                                             each row has `activity` (online copy: savedAt, dataAt, entries)
+ *   GET  /admin/users/:accountId              one user (+ activity) + referrals + subscription history
  *   POST /admin/users/:accountId/subscription extend by days / set an end date / expire now (logged)
  *   POST /admin/users/:accountId/status       { status: 'active' | 'blocked' }
  */
@@ -11,6 +12,7 @@ import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
 import { searchRegex } from '../lib/search.js';
 import { contactRow, type Telegram } from '../lib/telegram.js';
+import { CloudBackup } from '../models/CloudBackup.js';
 import { SubscriptionLog } from '../models/SubscriptionLog.js';
 import { DAY, ddmmyyyy, dhakaDayStart, expireNow, grantDays, revenueByMonth, setEndDay, subscriptionStatus } from '../lib/subscription.js';
 import { User, type UserDoc } from '../models/User.js';
@@ -56,7 +58,28 @@ const paymentInput = z.object({
 function sortFor(filter: string): Record<string, 1 | -1> {
   if (['trial', 'paid', 'ending7', 'ending30'].includes(filter)) return { 'subscription.expiresAt': 1 };
   if (filter === 'expired') return { 'subscription.expiresAt': -1 };
+  if (filter === 'inactive7') return { lastSeenAt: -1 }; // the ones who went quiet most recently first
   return { createdAt: -1 };
+}
+
+type Activity = { savedAt: Date | null; dataAt: Date | null; entries: number; appVersion: string };
+
+/**
+ * What a shop is doing (owner, 2026-12-02), from its online copy: when it last went online, when
+ * the khata last changed, and how many entries it has. One query for a page; no payloads read.
+ */
+async function activityOf(ids: unknown[]): Promise<Map<string, Activity>> {
+  if (!ids.length) return new Map();
+  const docs = (await CloudBackup.find(
+    { userId: { $in: ids } },
+    { userId: 1, 'current.savedAt': 1, 'current.dataAt': 1, 'current.entries': 1, 'current.appVersion': 1 },
+  ).lean()) as unknown as { userId: unknown; current?: Partial<Activity> }[];
+  return new Map(
+    docs.map((d) => [
+      String(d.userId),
+      { savedAt: d.current?.savedAt ?? null, dataAt: d.current?.dataAt ?? null, entries: d.current?.entries ?? 0, appVersion: d.current?.appVersion ?? '' },
+    ]),
+  );
 }
 
 /** Latest money-in per user (plan, ৳, method, when) for one page of the list: one query. */
@@ -123,6 +146,8 @@ export function registerAdminRoutes(
     // "ending soon" (owner, 01/12/2026): trial or paid, still running, ends within 7 / 30 days
     if (filter === 'ending7' || filter === 'ending30')
       Object.assign(where, { 'subscription.expiresAt': { $gte: now, $lte: new Date(now.getTime() + (filter === 'ending7' ? 7 : 30) * DAY) } });
+    // "not opened for 7 days" (owner, 2026-12-02): who is drifting away
+    if (filter === 'inactive7') Object.assign(where, { lastSeenAt: { $lt: new Date(now.getTime() - 7 * DAY) } });
     // blocked accounts live only in their own tab (owner: keep them aside, out of the main lists)
     if (filter === 'blocked') Object.assign(where, { status: 'blocked' });
     else Object.assign(where, { status: { $ne: 'blocked' } });
@@ -130,25 +155,31 @@ export function registerAdminRoutes(
       User.countDocuments(where),
       User.find(where).sort(sortFor(filter)).skip((page - 1) * PAGE).limit(PAGE),
     ]);
-    const paid = await lastPayments((users as UserDoc[]).map((u) => u._id));
+    const ids = (users as UserDoc[]).map((u) => u._id);
+    const [paid, activity] = await Promise.all([lastPayments(ids), activityOf(ids)]);
     res.json({
       total,
       page,
       pageSize: PAGE,
-      users: (users as UserDoc[]).map((u) => ({ ...row(u), lastPayment: paid.get(String(u._id)) ?? null })),
+      users: (users as UserDoc[]).map((u) => ({
+        ...row(u),
+        lastPayment: paid.get(String(u._id)) ?? null,
+        activity: activity.get(String(u._id)) ?? null,
+      })),
     });
   });
 
   app.get('/admin/users/:accountId', ...guard, async (req, res) => {
     const u = (await User.findOne({ accountId: req.params.accountId })) as UserDoc | null;
     if (!u) return res.status(404).json({ error: 'not_found', message: 'ইউজার পাওয়া যায়নি।' });
-    const [referrer, referred, history] = await Promise.all([
+    const [referrer, referred, history, activity] = await Promise.all([
       u.referredBy ? User.findById(u.referredBy) : null,
       User.find({ referredBy: u._id }).sort({ createdAt: -1 }).limit(200),
       SubscriptionLog.find({ userId: u._id }).sort({ createdAt: -1 }).limit(100).lean(),
+      activityOf([u._id]),
     ]);
     res.json({
-      user: row(u),
+      user: { ...row(u), activity: activity.get(String(u._id)) ?? null },
       referredBy: referrer ? { accountId: (referrer as UserDoc).accountId, email: (referrer as UserDoc).email, referralCode: (referrer as UserDoc).referralCode } : null,
       referred: (referred as UserDoc[]).map(row),
       history,
