@@ -1,7 +1,10 @@
 /**
  * Cloud backup of the khata (signed-in users).
  *   PUT  /me/backup        { encoding, payload, size, shopName?, appVersion?, baseRevision?, entries?, dataAt?, force? }
- *                          → saved; the old one becomes `previous`. Max ~4 MB per upload (Vercel's body limit is 4.5 MB).
+ *                          → saved. Max ~4 MB per upload (Vercel's body limit is 4.5 MB).
+ *                          `previous` = the last copy of an EARLIER Dhaka day: it rotates once a day, inside the
+ *                          database (efficient sync step 1, 04/12/2026). A save never reads the old payload, so
+ *                          Atlas only receives the new copy (was ~3× the copy per save: read + 2 writes).
  *                          Multi-phone guard (2026-12-01): `baseRevision` = the cloud revision this phone last
  *                          saved or restored (null = never). If it differs from the cloud's revision, another
  *                          phone saved since → 409 `cloud_newer` with the cloud's meta, nothing overwritten.
@@ -14,6 +17,7 @@ import express, { type Express, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { CloudBackup } from '../models/CloudBackup.js';
 import type { UserDoc } from '../models/User.js';
+import { dhakaDayStart } from '../lib/subscription.js';
 
 const MAX_PAYLOAD = 4_000_000;
 
@@ -52,7 +56,8 @@ export function registerBackupRoutes(app: Express, userGuard: RequestHandler[]) 
     if (!parsed.success) return res.status(400).json({ error: 'invalid', message: parsed.error.issues[0]?.message ?? 'তথ্য ঠিক নেই।' });
     const { baseRevision, force, dataAt, ...copy } = parsed.data;
     const now = new Date();
-    const existing = await CloudBackup.findOne({ userId: user._id }, { current: 1 }).lean<{ current?: Meta & Record<string, unknown> }>();
+    // meta only: the old payload is never read (it was ~1 MB out of the database on every save)
+    const existing = await CloudBackup.findOne({ userId: user._id }, { 'current.payload': 0, previous: 0 }).lean<{ current?: Meta & Record<string, unknown> }>();
     const cloudRev = existing?.current?.revision ?? 0;
     // A copy saved before the guard existed has no revision, and no phone knows one yet: the first
     // guarded save adopts it (as before the update). From then on every save must match.
@@ -67,15 +72,23 @@ export function registerBackupRoutes(app: Express, userGuard: RequestHandler[]) 
     }
     const revision = cloudRev + 1;
     const filter = existing?.current ? { userId: user._id, 'current.savedAt': existing.current.savedAt } : { userId: user._id };
-    const result = await CloudBackup.updateOne(
+    const current = { ...copy, dataAt: dataAt ? new Date(dataAt) : null, revision, savedAt: now };
+    // One pipeline update: the old copy moves to `previous` inside the database, and only when it is
+    // from an earlier Dhaka day (so `previous` = yesterday's last copy, not the one 5 minutes ago).
+    const rotate = { $and: [{ $ne: [{ $type: '$current' }, 'missing'] }, { $lt: ['$current.savedAt', dhakaDayStart(now)] }] };
+    const result = await CloudBackup.collection.updateOne(
       filter,
-      {
-        $set: {
-          accountId: user.accountId,
-          current: { ...copy, dataAt: dataAt ? new Date(dataAt) : null, revision, savedAt: now },
-          previous: existing?.current ?? null,
+      [
+        {
+          $set: {
+            accountId: user.accountId,
+            previous: { $cond: [rotate, '$current', { $ifNull: ['$previous', null] }] },
+            current: { $literal: current },
+            createdAt: { $ifNull: ['$createdAt', now] },
+            updatedAt: now,
+          },
         },
-      },
+      ],
       { upsert: !existing?.current },
     );
     // Two phones saving at the same moment: the second one lost the race.

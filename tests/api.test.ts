@@ -553,7 +553,7 @@ describe('image uploads (ImageKit)', () => {
 });
 
 describe('cloud backup', () => {
-  it('save, meta, restore; the old copy is kept as previous; needs login', async () => {
+  it('save, meta, restore; previous is kept per day (not on every save); needs login', async () => {
     await login('c1|c1@example.com');
     const auth = { authorization: 'Bearer c1|c1@example.com' };
     expect((await request(app).get('/me/backup/meta')).status).toBe(401);
@@ -568,7 +568,7 @@ describe('cloud backup', () => {
     const got = await request(app).get('/me/backup').set(auth);
     expect(got.body.payload).toBe('{"second":true}');
     const doc = await mongoose.connection.collection('cloudbackups').findOne({});
-    expect(doc?.previous?.payload.length).toBe(1_500_000);
+    expect(doc?.previous ?? null).toBeNull(); // same Dhaka day: no rotation (see the multi-phone test)
   });
 
   it('multi-phone guard: an old phone cannot overwrite a newer copy unless the owner forces it', async () => {
@@ -590,13 +590,28 @@ describe('cloud backup', () => {
     }
     expect((await request(app).get('/me/backup').set(auth)).body.payload).toBe('{"phone":"A2"}');
 
-    // owner confirmed on phone B → overwrite, previous keeps A2
+    // owner confirmed on phone B → overwrite
     const forced = await request(app).put('/me/backup').set(auth).send(body('{"phone":"B"}', 1, { force: true }));
     expect(forced.body.revision).toBe(3);
     const meta = await request(app).get('/me/backup/meta').set(auth);
     expect(meta.body).toMatchObject({ exists: true, revision: 3 });
-    const doc = await mongoose.connection.collection('cloudbackups').findOne({ accountId: (await mongoose.connection.collection('users').findOne({ email: 'm1@example.com' }))?.accountId });
-    expect(doc?.previous?.payload).toBe('{"phone":"A2"}');
+    const col = mongoose.connection.collection('cloudbackups');
+    const accountId = (await mongoose.connection.collection('users').findOne({ email: 'm1@example.com' }))?.accountId;
+    // same Dhaka day: `previous` does not move on every save (efficient sync step 1)
+    expect((await col.findOne({ accountId }))?.previous ?? null).toBeNull();
+    // the current copy is from yesterday → the next save keeps it as `previous` (inside the database)
+    await col.updateOne({ accountId }, { $set: { 'current.savedAt': new Date(Date.now() - 36 * 3600_000) } });
+    const next = await request(app).put('/me/backup').set(auth).send(body('{"phone":"B2"}', 3));
+    expect(next.status).toBe(200);
+    let doc = await col.findOne({ accountId });
+    expect(doc?.previous?.payload).toBe('{"phone":"B"}');
+    expect(doc?.current?.payload).toBe('{"phone":"B2"}');
+    // and stays yesterday's copy for the rest of today
+    await request(app).put('/me/backup').set(auth).send(body('{"phone":"B3"}', 4));
+    doc = await col.findOne({ accountId });
+    expect(doc?.previous?.payload).toBe('{"phone":"B"}');
+    expect(doc?.current?.payload).toBe('{"phone":"B3"}');
+    expect(doc?.createdAt).toBeInstanceOf(Date);
   });
 
   it('copies saved before the guard (no revision) are adopted by the first guarded save, then guarded', async () => {
