@@ -34,6 +34,7 @@ import { registerPaymentRoutes } from './routes/payments.js';
 import { registerReportRoutes } from './routes/reports.js';
 import { registerUploadRoutes } from './routes/uploads.js';
 import { backupBodyParser, registerBackupRoutes } from './routes/backup.js';
+import { registerCopyRoutes } from './routes/copies.js';
 import { isNewDevice, parseDevice, recordDevice, type DeviceRow } from './lib/devices.js';
 
 /** Result of verifying a Firebase ID token (firebase-admin in production, a fake in tests). */
@@ -366,6 +367,7 @@ export function createApp({ config, verifyToken, telegram, imagekit = makeImageK
   });
 
   registerBackupRoutes(app, [requireToken, requireUser] as never);
+  registerCopyRoutes(app, [requireToken, requireUser] as never);
 
   registerUploadRoutes(app, [requireToken, requireUser] as never, requireSuperAdmin as never, { imagekit, settings });
 

@@ -7,12 +7,16 @@
  *   GET  /admin/users/:accountId              one user (+ activity) + referrals + subscription history
  *   POST /admin/users/:accountId/subscription extend by days / set an end date / expire now (logged)
  *   POST /admin/users/:accountId/status       { status: 'active' | 'blocked' }
+ *   GET  /admin/users/:accountId/copies       earlier copies of the user's khata ("আগের হিসাব", newest first)
+ *   POST /admin/users/:accountId/copies/:id/restore  bring one back for the user (the khata as it was is
+ *                                             kept as a copy first, so it can be undone)
  */
 import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
 import { searchRegex } from '../lib/search.js';
 import { contactRow, type Telegram } from '../lib/telegram.js';
 import { CloudBackup } from '../models/CloudBackup.js';
+import { bringBackCopy, listCopies } from './copies.js';
 import { SubscriptionLog } from '../models/SubscriptionLog.js';
 import { DAY, ddmmyyyy, dhakaDayStart, expireNow, grantDays, revenueByMonth, setEndDay, subscriptionStatus } from '../lib/subscription.js';
 import { User, type UserDoc } from '../models/User.js';
@@ -247,5 +251,35 @@ export function registerAdminRoutes(
     if (u.role === 'super_admin') return res.status(400).json({ error: 'protected', message: 'সুপার অ্যাডমিনকে বন্ধ করা যায় না।' });
     await User.updateOne({ _id: u._id }, { $set: { status: parsed.data.status } });
     res.json({ user: row((await User.findById(u._id)) as UserDoc) });
+  });
+
+  app.get('/admin/users/:accountId/copies', ...guard, async (req, res) => {
+    const u = (await User.findOne({ accountId: req.params.accountId })) as UserDoc | null;
+    if (!u) return res.status(404).json({ error: 'not_found', message: 'ইউজার পাওয়া যায়নি।' });
+    res.json({ copies: await listCopies(u._id) });
+  });
+
+  app.post('/admin/users/:accountId/copies/:id/restore', ...guard, async (req, res) => {
+    const u = (await User.findOne({ accountId: req.params.accountId })) as UserDoc | null;
+    if (!u) return res.status(404).json({ error: 'not_found', message: 'ইউজার পাওয়া যায়নি।' });
+    if (!(await bringBackCopy(u._id, u.accountId, String(req.params.id)))) {
+      return res.status(404).json({ error: 'not_found', message: 'এই হিসাবটি আর নেই।' });
+    }
+    const adminEmail = (req as unknown as { user: UserDoc }).user.email;
+    await deps.telegram.notify(
+      {
+        title: '🗂 EARLIER KHATA BROUGHT BACK',
+        tone: 'primary',
+        rows: [
+          ['Name', u.shopName || u.displayName || '—'],
+          ['User ID', u.accountId],
+          contactRow(u),
+          ['By', adminEmail],
+        ],
+        button: deps.adminUrl ? { text: 'View user', url: `${deps.adminUrl}/users/${u.accountId}` } : undefined,
+      },
+      await deps.chatIds(),
+    );
+    res.json({ ok: true, copies: await listCopies(u._id) });
   });
 }

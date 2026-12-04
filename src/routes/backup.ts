@@ -6,8 +6,9 @@
  *                            baseRevision?, force?            ← whole-copy apps (before efficient sync)
  *                            upto?, epoch?, reset? }          ← efficient-sync apps (upto present)
  *                          → { ok, savedAt, revision, epoch, upto }. Max ~4 MB (Vercel's body limit is 4.5 MB).
- *     - `previous` = the last copy of an EARLIER Dhaka day: rotates once a day inside the database; a save
- *       never reads the old payload (Atlas receives only the new copy).
+ *     - Earlier copies ("আগের হিসাব", routes/copies.ts): the copy being replaced is kept once a Dhaka day
+ *       (`day`) and before every reset (`reset`, with its pieces); newest 7. Only then is its payload
+ *       read. The old single `previous` moves into that list once.
  *     - Whole-copy apps: multi-phone guard (2026-12-01): `baseRevision` must equal the online revision
  *       unless `force` → else 409 `cloud_newer`. A successful replace of an existing copy starts a new
  *       epoch (reason `legacy`) and drops the change pieces (efficient-sync devices then join in full).
@@ -27,6 +28,7 @@ import express, { type Express, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { CloudBackup } from '../models/CloudBackup.js';
 import { KhataChange } from '../models/KhataChange.js';
+import { keepCopy } from './copies.js';
 import type { UserDoc } from '../models/User.js';
 import { dhakaDayStart } from '../lib/subscription.js';
 
@@ -122,19 +124,23 @@ export function registerBackupRoutes(app: Express, userGuard: RequestHandler[]) 
       newUpto = head;
     }
 
+    // "আগের হিসাব" (step 3): keep the khata being replaced — before a reset always (with its pieces),
+    // otherwise once a Dhaka day (the last copy of an earlier day). Only then is its payload read.
+    const resetting = upto !== undefined && reset && !!existing?.current;
+    if (resetting) await keepCopy(user._id, 'reset');
+    else if (existing?.current && new Date(existing.current.savedAt) < dhakaDayStart(now)) await keepCopy(user._id, 'day');
+
     const revision = cloudRev + 1;
     const filter = existing?.current ? { userId: user._id, 'current.savedAt': existing.current.savedAt } : { userId: user._id };
     const current = { ...copy, dataAt: dataAt ? new Date(dataAt) : null, revision, savedAt: now, upto: newUpto };
-    // One pipeline update: the old copy moves to `previous` inside the database, and only when it is
-    // from an earlier Dhaka day (so `previous` = yesterday's last copy, not the one 5 minutes ago).
-    const rotate = { $and: [{ $ne: [{ $type: '$current' }, 'missing'] }, { $lt: ['$current.savedAt', dhakaDayStart(now)] }] };
+    // One pipeline update; the old payload is never read here (earlier copies: keepCopy above).
     const result = await CloudBackup.collection.updateOne(
       filter,
       [
         {
           $set: {
             accountId: user.accountId,
-            previous: { $cond: [rotate, '$current', { $ifNull: ['$previous', null] }] },
+            previous: { $ifNull: ['$previous', null] },
             current: { $literal: current },
             seq: { $ifNull: ['$seq', 0] },
             epoch: nextEpoch,

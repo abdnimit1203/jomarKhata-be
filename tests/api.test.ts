@@ -53,6 +53,7 @@ beforeEach(async () => {
   await User.deleteMany({});
   await mongoose.connection.collection('cloudbackups').deleteMany({});
   await mongoose.connection.collection('khatachanges').deleteMany({});
+  await mongoose.connection.collection('khatacopies').deleteMany({});
   sent.length = 0;
 });
 
@@ -598,19 +599,24 @@ describe('cloud backup', () => {
     expect(meta.body).toMatchObject({ exists: true, revision: 3 });
     const col = mongoose.connection.collection('cloudbackups');
     const accountId = (await mongoose.connection.collection('users').findOne({ email: 'm1@example.com' }))?.accountId;
-    // same Dhaka day: `previous` does not move on every save (efficient sync step 1)
-    expect((await col.findOne({ accountId }))?.previous ?? null).toBeNull();
-    // the current copy is from yesterday → the next save keeps it as `previous` (inside the database)
+    const copies = () => request(app).get('/me/copies').set(auth).then((r) => r.body.copies as { id: string; reason: string }[]);
+    // same Dhaka day: no earlier copy is kept on every save
+    expect(await copies()).toEqual([]);
+    // the current copy is from yesterday → the next save keeps it as an earlier copy ("আগের হিসাব")
     await col.updateOne({ accountId }, { $set: { 'current.savedAt': new Date(Date.now() - 36 * 3600_000) } });
     const next = await request(app).put('/me/backup').set(auth).send(body('{"phone":"B2"}', 3));
     expect(next.status).toBe(200);
+    let list = await copies();
+    expect(list.map((c) => c.reason)).toEqual(['day']);
+    expect((await request(app).get(`/me/copies/${list[0].id}`).set(auth)).body).toMatchObject({ payload: '{"phone":"B"}', reason: 'day', pieces: [] });
     let doc = await col.findOne({ accountId });
-    expect(doc?.previous?.payload).toBe('{"phone":"B"}');
+    expect(doc?.previous ?? null).toBeNull();
     expect(doc?.current?.payload).toBe('{"phone":"B2"}');
-    // and stays yesterday's copy for the rest of today
+    // and only once a day
     await request(app).put('/me/backup').set(auth).send(body('{"phone":"B3"}', 4));
+    list = await copies();
+    expect(list).toHaveLength(1);
     doc = await col.findOne({ accountId });
-    expect(doc?.previous?.payload).toBe('{"phone":"B"}');
     expect(doc?.current?.payload).toBe('{"phone":"B3"}');
     expect(doc?.createdAt).toBeInstanceOf(Date);
   });
@@ -685,6 +691,78 @@ describe('cloud backup', () => {
     expect(first.body.revision).toBe(1);
     const stale = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"new":"two"}', size: 13, baseRevision: null });
     expect(stale.status).toBe(409);
+  });
+});
+
+describe('earlier copies ("আগের হিসাব", step 3)', () => {
+  const full = (auth: object, payload: string, extra: object = {}) =>
+    request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload, size: payload.length, upto: 0, epoch: 0, entries: 3, ...extra });
+
+  it('a reset keeps the khata exactly as it was, with its pieces; only the owner can read it', async () => {
+    await login('c1|c1@example.com');
+    const auth = { authorization: 'Bearer c1|c1@example.com' };
+    await full(auth, '{"full":"before"}');
+    await request(app).post('/me/changes').set(auth).send({ epoch: 0, encoding: 'plain', payload: '{"piece":1}', rows: 1 });
+    await full(auth, '{"cleared":true}', { reset: true });
+    const list = (await request(app).get('/me/copies').set(auth)).body.copies;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ reason: 'reset', entries: 3, pieces: 1 });
+    const one = (await request(app).get(`/me/copies/${list[0].id}`).set(auth)).body;
+    expect(one.payload).toBe('{"full":"before"}');
+    expect(one.pieces).toEqual([{ seq: 1, encoding: 'plain', payload: '{"piece":1}' }]);
+    await login('c2|c2@example.com');
+    const other = await request(app).get(`/me/copies/${list[0].id}`).set('authorization', 'Bearer c2|c2@example.com');
+    expect(other.status).toBe(404);
+    expect((await request(app).get('/me/copies/not-an-id').set(auth)).status).toBe(404);
+    expect((await request(app).get('/me/copies')).status).toBe(401);
+  });
+
+  it('keeps only the newest 7; an old single `previous` moves into the list once', async () => {
+    await login('c3|c3@example.com');
+    const auth = { authorization: 'Bearer c3|c3@example.com' };
+    await full(auth, '{"copy-n":0}');
+    const col = mongoose.connection.collection('cloudbackups');
+    await col.updateOne({}, { $set: { previous: { encoding: 'plain', payload: '{"old":"previous"}', size: 1, savedAt: new Date(Date.now() - 9 * 86400_000) } } });
+    for (let i = 1; i <= 9; i++) {
+      const r = await full(auth, `{"copy-n":${i}}`, { reset: true, epoch: i - 1 });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    }
+    const list = (await request(app).get('/me/copies').set(auth)).body.copies as { reason: string }[];
+    expect(list).toHaveLength(7);
+    expect((await col.findOne({}))?.previous ?? null).toBeNull();
+    expect(await mongoose.connection.collection('khatacopies').countDocuments({})).toBe(7);
+  });
+
+  it('the admin lists a user’s copies and brings one back as a reset; the khata before is kept (undo)', async () => {
+    await login('c4|c4@example.com');
+    const auth = { authorization: 'Bearer c4|c4@example.com' };
+    await full(auth, '{"good":true}');
+    await request(app).post('/me/changes').set(auth).send({ epoch: 0, encoding: 'plain', payload: '{"good-piece":1}', rows: 1 });
+    await full(auth, '{"oops":"cleared"}', { reset: true }); // the shopkeeper cleared by mistake
+    await request(app).post('/me/changes').set(auth).send({ epoch: 1, encoding: 'plain', payload: '{"after":1}', rows: 1 });
+    await login('own|owner@example.com');
+    const admin = { authorization: 'Bearer own|owner@example.com' };
+    const accountId = (await mongoose.connection.collection('users').findOne({ email: 'c4@example.com' }))?.accountId;
+    expect((await request(app).get(`/admin/users/${accountId}/copies`).set(auth)).status).toBe(403);
+    const list = (await request(app).get(`/admin/users/${accountId}/copies`).set(admin)).body.copies;
+    expect(list.map((c: { reason: string }) => c.reason)).toEqual(['reset']);
+    sent.length = 0;
+    const r = await request(app).post(`/admin/users/${accountId}/copies/${list[0].id}/restore`).set(admin);
+    expect(r.status).toBe(200);
+    expect(r.body.copies.map((c: { reason: string }) => c.reason).sort()).toEqual(['admin', 'reset']);
+    expect(sent.join('\n')).toContain('EARLIER KHATA BROUGHT BACK');
+    // the user's devices: new epoch (reset) → full copy = the good khata, its piece follows after `upto`
+    const meta = (await request(app).get('/me/backup/meta').set(auth)).body;
+    expect(meta).toMatchObject({ epoch: 2, upto: 2, seq: 3 });
+    expect((await request(app).get('/me/backup').set(auth)).body.payload).toBe('{"good":true}');
+    expect((await request(app).get('/me/changes?after=1&epoch=1').set(auth)).body).toMatchObject({ error: 'epoch', reason: 'reset' });
+    const pieces = (await request(app).get('/me/changes?after=2&epoch=2').set(auth)).body.changes;
+    expect(pieces.map((p: { payload: string }) => p.payload)).toEqual(['{"good-piece":1}']);
+    // undo: the khata as it was before (cleared + the piece after it) is the `admin` copy
+    const undo = r.body.copies.find((c: { reason: string }) => c.reason === 'admin');
+    const before = (await request(app).get(`/me/copies/${undo.id}`).set(auth)).body;
+    expect(before.payload).toBe('{"oops":"cleared"}');
+    expect(before.pieces.map((p: { payload: string }) => p.payload)).toEqual(['{"after":1}']);
   });
 });
 
