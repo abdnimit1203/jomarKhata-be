@@ -22,6 +22,8 @@ const copy = {
   /** Entries in the khata and when it last changed (shown side by side before a restore/overwrite). */
   entries: { type: Number, default: 0 },
   dataAt: { type: Date, default: null },
+  /** Efficient sync: the last change piece (`KhataChange.seq`) this full copy already contains. */
+  upto: { type: Number, default: 0 },
 };
 
 const cloudBackupSchema = new Schema(
@@ -30,6 +32,15 @@ const cloudBackupSchema = new Schema(
     accountId: { type: String, required: true, index: true },
     current: copy,
     previous: { type: new Schema(copy, { _id: false }), default: null },
+    /**
+     * Efficient sync (04/12/2026): `seq` = the last change piece number handed out; `epoch` grows when
+     * the full copy is replaced instead of extended: `reset` (the owner cleared / restored a file /
+     * started a new shop) or `legacy` (an older app saved a whole copy). Devices on an older epoch
+     * must resync before sending pieces.
+     */
+    seq: { type: Number, default: 0 },
+    epoch: { type: Number, default: 0 },
+    epochReason: { type: String, enum: ['reset', 'legacy', null], default: null },
   },
   { timestamps: true },
 );

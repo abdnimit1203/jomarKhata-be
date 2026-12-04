@@ -13,6 +13,7 @@
  *   GET  /admin/settings        super admin: changeable values
  *   PUT  /admin/settings        super admin: update them (no env / code change needed)
  *   PUT/GET /me/backup          cloud copy of the khata — see routes/backup.ts
+ *   POST/GET /me/changes        efficient sync: change pieces — see routes/backup.ts
  *   POST /reports               bug report from the app (signed in or guest)  — see routes/reports.ts
  */
 import cors from 'cors';

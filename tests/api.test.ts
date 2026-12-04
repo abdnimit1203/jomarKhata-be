@@ -52,6 +52,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await User.deleteMany({});
   await mongoose.connection.collection('cloudbackups').deleteMany({});
+  await mongoose.connection.collection('khatachanges').deleteMany({});
   sent.length = 0;
 });
 
@@ -612,6 +613,64 @@ describe('cloud backup', () => {
     expect(doc?.previous?.payload).toBe('{"phone":"B"}');
     expect(doc?.current?.payload).toBe('{"phone":"B3"}');
     expect(doc?.createdAt).toBeInstanceOf(Date);
+  });
+
+  it('efficient sync: pieces are numbered, fetched in order, absorbed by the daily full copy', async () => {
+    await login('e1|e1@example.com');
+    const auth = { authorization: 'Bearer e1|e1@example.com' };
+    const piece = (epoch: number, payload: string) => request(app).post('/me/changes').set(auth).send({ epoch, encoding: 'plain', payload, rows: 1 });
+    // no full copy yet → the device must put one first
+    expect((await piece(0, '{"a":1}')).body.error).toBe('no_copy');
+    const first = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":0}', size: 10, upto: 0, epoch: 0 });
+    expect(first.body).toMatchObject({ ok: true, epoch: 0, upto: 0 });
+    expect((await piece(0, '{"pc":1}')).body).toEqual({ seq: 1 });
+    expect((await piece(0, '{"ph":2}')).body).toEqual({ seq: 2 });
+    expect((await piece(0, '{"pc":3}')).body).toEqual({ seq: 3 });
+    const got = await request(app).get('/me/changes?after=1&epoch=0').set(auth);
+    expect(got.body.seq).toBe(3);
+    expect(got.body.changes.map((c: { seq: number; payload: string }) => [c.seq, c.payload])).toEqual([[2, '{"ph":2}'], [3, '{"pc":3}']]);
+    // daily full copy up to 2 → pieces 1–2 deleted, 3 stays
+    const daily = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":2}', size: 10, upto: 2, epoch: 0 });
+    expect(daily.body).toMatchObject({ ok: true, epoch: 0, upto: 2 });
+    expect(await mongoose.connection.collection('khatachanges').countDocuments({})).toBe(1);
+    // a device behind the full copy is told to take the full copy first
+    expect((await request(app).get('/me/changes?after=1&epoch=0').set(auth)).body).toEqual({ snapshot: true, upto: 2, seq: 3 });
+    expect((await request(app).get('/me/changes?after=2&epoch=0').set(auth)).body.changes).toHaveLength(1);
+    // an older full copy never replaces a newer one; upto cannot run ahead of the pieces
+    expect((await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":1}', size: 10, upto: 1, epoch: 0 })).body.error).toBe('stale_snapshot');
+    expect((await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":9}', size: 10, upto: 9, epoch: 0 })).status).toBe(400);
+    const meta = await request(app).get('/me/backup/meta').set(auth);
+    expect(meta.body).toMatchObject({ exists: true, epoch: 0, seq: 3, upto: 2 });
+    expect((await request(app).get('/me/backup').set(auth)).body).toMatchObject({ payload: '{"full":2}', upto: 2, seq: 3, epoch: 0 });
+  });
+
+  it('efficient sync: a reset starts a new epoch; devices on the old epoch are refused until they resync', async () => {
+    await login('e2|e2@example.com');
+    const auth = { authorization: 'Bearer e2|e2@example.com' };
+    await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":0}', size: 10, upto: 0, epoch: 0 });
+    await request(app).post('/me/changes').set(auth).send({ epoch: 0, encoding: 'plain', payload: '{"old":1}', rows: 1 });
+    const reset = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"cleared":true}', size: 10, upto: 0, epoch: 0, reset: true });
+    expect(reset.body).toMatchObject({ ok: true, epoch: 1, upto: 1 });
+    expect(await mongoose.connection.collection('khatachanges').countDocuments({})).toBe(0);
+    const late = await request(app).post('/me/changes').set(auth).send({ epoch: 0, encoding: 'plain', payload: '{"pc":2}', rows: 1 });
+    expect(late.status).toBe(409);
+    expect(late.body).toMatchObject({ error: 'epoch', epoch: 1, reason: 'reset' });
+    expect((await request(app).get('/me/changes?after=1&epoch=0').set(auth)).body).toMatchObject({ error: 'epoch', reason: 'reset' });
+    expect((await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"stale":1}', size: 10, upto: 1, epoch: 0 })).body.error).toBe('epoch');
+    expect((await request(app).post('/me/changes').set(auth).send({ epoch: 1, encoding: 'plain', payload: '{"pc":2}', rows: 1 })).body).toEqual({ seq: 2 });
+  });
+
+  it('efficient sync: an older app replacing the whole copy starts a new epoch (reason legacy)', async () => {
+    await login('e3|e3@example.com');
+    const auth = { authorization: 'Bearer e3|e3@example.com' };
+    await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"full":0}', size: 10, upto: 0, epoch: 0 });
+    await request(app).post('/me/changes').set(auth).send({ epoch: 0, encoding: 'plain', payload: '{"new":1}', rows: 1 });
+    const old = await request(app).put('/me/backup').set(auth).send({ encoding: 'plain', payload: '{"oldapp":1}', size: 12, baseRevision: 1 });
+    expect(old.body).toMatchObject({ ok: true, epoch: 1 });
+    expect((await request(app).get('/me/changes?after=1&epoch=0').set(auth)).body).toMatchObject({ error: 'epoch', reason: 'legacy' });
+    // needs login
+    expect((await request(app).get('/me/changes?after=0&epoch=0')).status).toBe(401);
+    expect((await request(app).post('/me/changes').send({ epoch: 0, encoding: 'plain', payload: 'xx', rows: 1 })).status).toBe(401);
   });
 
   it('copies saved before the guard (no revision) are adopted by the first guarded save, then guarded', async () => {
