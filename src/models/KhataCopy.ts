@@ -12,7 +12,8 @@
  */
 import mongoose, { Schema } from 'mongoose';
 
-export const KEEP_COPIES = 7;
+/** Owner 06/12/2026: online = the current copy + ONE earlier copy (2 in all), to keep the database small. */
+export const KEEP_COPIES = 1;
 
 const pieceSchema = new Schema(
   {

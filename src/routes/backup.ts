@@ -7,7 +7,7 @@
  *                            upto?, epoch?, reset? }          ← efficient-sync apps (upto present)
  *                          → { ok, savedAt, revision, epoch, upto }. Max ~4 MB (Vercel's body limit is 4.5 MB).
  *     - Earlier copies ("আগের হিসাব", routes/copies.ts): the copy being replaced is kept once a Dhaka day
- *       (`day`) and before every reset (`reset`, with its pieces); newest 7. Only then is its payload
+ *       (`day`) and before every reset (`reset`, with its pieces); newest KEEP_COPIES (1). Only then is its payload
  *       read. The old single `previous` moves into that list once.
  *     - Whole-copy apps: multi-phone guard (2026-12-01): `baseRevision` must equal the online revision
  *       unless `force` → else 409 `cloud_newer`. A successful replace of an existing copy starts a new
