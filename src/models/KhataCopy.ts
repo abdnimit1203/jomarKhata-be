@@ -12,8 +12,8 @@
  */
 import mongoose, { Schema } from 'mongoose';
 
-/** Owner 06/12/2026: online = the current copy + ONE earlier copy (2 in all), to keep the database small. */
-export const KEEP_COPIES = 1;
+/** Owner 06/12/2026: online = the current copy + TWO earlier copies (3 in all). One was too few: an auto-sync could overwrite the only good one. */
+export const KEEP_COPIES = 2;
 
 const pieceSchema = new Schema(
   {

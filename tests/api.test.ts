@@ -717,7 +717,7 @@ describe('earlier copies ("আগের হিসাব", step 3)', () => {
     expect((await request(app).get('/me/copies')).status).toBe(401);
   });
 
-  it('keeps only the newest earlier copy (owner 06/12: current + 1); an old single `previous` moves in once', async () => {
+  it('keeps only the newest 2 earlier copies (owner 06/12: current + 2); an old single `previous` moves in once', async () => {
     await login('c3|c3@example.com');
     const auth = { authorization: 'Bearer c3|c3@example.com' };
     await full(auth, '{"copy-n":0}');
@@ -728,9 +728,9 @@ describe('earlier copies ("আগের হিসাব", step 3)', () => {
       expect(r.status, JSON.stringify(r.body)).toBe(200);
     }
     const list = (await request(app).get('/me/copies').set(auth)).body.copies as { reason: string }[];
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
     expect((await col.findOne({}))?.previous ?? null).toBeNull();
-    expect(await mongoose.connection.collection('khatacopies').countDocuments({})).toBe(1);
+    expect(await mongoose.connection.collection('khatacopies').countDocuments({})).toBe(2);
   });
 
   it('the admin lists a user’s copies and brings one back as a reset; the khata before is kept (undo)', async () => {
@@ -749,7 +749,7 @@ describe('earlier copies ("আগের হিসাব", step 3)', () => {
     sent.length = 0;
     const r = await request(app).post(`/admin/users/${accountId}/copies/${list[0].id}/restore`).set(admin);
     expect(r.status).toBe(200);
-    expect(r.body.copies.map((c: { reason: string }) => c.reason).sort()).toEqual(['admin']); // only 1 kept (06/12): the undo copy replaces the one brought back
+    expect(r.body.copies.map((c: { reason: string }) => c.reason).sort()).toEqual(['admin', 'reset']);
     expect(sent.join('\n')).toContain('EARLIER KHATA BROUGHT BACK');
     // the user's devices: new epoch (reset) → full copy = the good khata, its piece follows after `upto`
     const meta = (await request(app).get('/me/backup/meta').set(auth)).body;
